@@ -1,0 +1,14 @@
+[package]
+name = "gpui-plus"
+version = "0.1.0"
+description = "What GPUI apps keep writing: a scroll panel with a scrollbar, and the like."
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+gpui = { package = "gpui-pre", version = "=0.3.16" }
+
+# Its own lints, not the workspace of the app using it.
+[lints]

@@ -1,0 +1,409 @@
+//! A panel that scrolls, with a scrollbar when its content overflows: GPUI
+//! scrolls but draws no bar, so nothing shows there's more below. The bar's
+//! thumb shows how far along and how much there is; drag it, or press the
+//! track to jump there.
+//!
+//! A view keeps a [`ScrollPanel`] per scrolling area and draws through it:
+//! - [`ScrollPanel::render`] for plain content, which the panel puts in a
+//!   scrolling column;
+//! - [`ScrollPanel::around`] for an element that scrolls itself, such as a
+//!   `uniform_list` tracking the handle the panel was made from
+//!   ([`ScrollPanel::for_list`]).
+//!
+//! Both take `me`, how to find the panel in the view, for the bar's drag.
+//!
+//! Anything else that scrolls is a [`panel`], which keeps its own place and
+//! drag, so it needs nothing in the view. Nothing should scroll without
+//! a bar: an app's clippy.toml can forbid GPUI's `overflow_*_scroll` (see
+//! the README); the two here set the style themselves.
+
+use gpui::{
+    AnyElement, App, Context, Div, ElementId, Interactivity, MouseButton, MouseDownEvent,
+    MouseMoveEvent, Overflow, Pixels, ScrollHandle, Stateful, StyleRefinement,
+    UniformListScrollHandle, Window, div, prelude::*, px,
+};
+
+/// The thumb's color, and its color while held.
+#[derive(Clone, Copy)]
+pub struct BarColors {
+    pub thumb: gpui::Hsla,
+    pub held: gpui::Hsla,
+}
+
+/// The bar's width; content leaves room for it.
+pub const BAR_W: f32 = 10.0;
+
+pub struct ScrollPanel {
+    scroll: ScrollHandle,
+    /// The thumb is being dragged.
+    dragging: bool,
+}
+
+impl Default for ScrollPanel {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ScrollPanel {
+    pub fn new() -> Self {
+        Self {
+            scroll: ScrollHandle::new(),
+            dragging: false,
+        }
+    }
+
+    /// For a `uniform_list` that tracks `list`: the same scrolling.
+    pub fn for_list(list: &UniformListScrollHandle) -> Self {
+        Self {
+            scroll: list.0.borrow().base_handle.clone(),
+            dragging: false,
+        }
+    }
+
+    pub fn handle(&self) -> &ScrollHandle {
+        &self.scroll
+    }
+
+    /// An element that scrolls, `id` naming it, filled by `fill` (its
+    /// layout and children: they're its own, so `ScrollHandle::scroll_to_item`
+    /// finds them), with the bar over its right edge. The caller sizes the
+    /// panel (`flex_1`, `w`…).
+    pub fn render<V: 'static>(
+        &self,
+        id: &'static str,
+        fill: impl FnOnce(gpui::Stateful<gpui::Div>) -> gpui::Stateful<gpui::Div>,
+        c: impl Into<BarColors>,
+        window: &Window,
+        cx: &mut Context<V>,
+        me: fn(&mut V) -> &mut ScrollPanel,
+    ) -> gpui::Div {
+        let scrolling = scrolls(div().id(id))
+            .size_full()
+            .pr(px(BAR_W + 6.0))
+            .track_scroll(&self.scroll)
+            .on_scroll(cx.listener(|_, _, _, cx| cx.notify()));
+        let scrolling = fill(scrolling);
+        self.around(scrolling, c.into(), window, cx, me)
+    }
+
+    /// The bar over the right edge of `scrolling`, an element scrolled by
+    /// this panel's handle.
+    pub fn around<V: 'static>(
+        &self,
+        scrolling: impl IntoElement,
+        c: impl Into<BarColors>,
+        window: &Window,
+        cx: &mut Context<V>,
+        me: fn(&mut V) -> &mut ScrollPanel,
+    ) -> gpui::Div {
+        // How much there is is known once it's been laid out; draw again
+        // then, so the bar shows from the start.
+        if self.scroll.bounds().size.height <= px(0.0) {
+            window.request_animation_frame();
+        }
+        div()
+            .relative()
+            .min_h(px(0.0))
+            .on_mouse_move(cx.listener(move |v, ev: &MouseMoveEvent, _, cx| {
+                let p = me(v);
+                if p.dragging {
+                    if ev.pressed_button == Some(MouseButton::Left) {
+                        p.scroll_to(ev.position.y);
+                    } else {
+                        p.dragging = false;
+                    }
+                    cx.notify();
+                }
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(move |v, _, _, cx| {
+                    let p = me(v);
+                    if p.dragging {
+                        p.dragging = false;
+                        cx.notify();
+                    }
+                }),
+            )
+            .child(scrolling)
+            .children(self.bar(c.into(), cx, me))
+            // The bar is drawn from the last layout's sizes: once this one
+            // is laid out, if whether there's more than fits has changed
+            // (a panel grown by a click, with nothing else to draw again),
+            // the view draws once more, so the bar comes or goes now. The
+            // view itself: the window drawing again reuses a view's last
+            // drawing unless the view says it changed.
+            .child({
+                let (handle, shown, view) =
+                    (self.scroll.clone(), self.thumb().is_some(), cx.entity_id());
+                gpui::canvas(
+                    move |_, _, cx| {
+                        let now = handle.bounds().size.height > px(0.0)
+                            && handle.max_offset().y.as_f32() > 0.5;
+                        if now != shown {
+                            cx.defer(move |cx| cx.notify(view));
+                        }
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .size_0()
+            })
+    }
+
+    fn thumb(&self) -> Option<(f32, f32)> {
+        thumb(&self.scroll)
+    }
+
+    fn scroll_to(&mut self, y: Pixels) {
+        scroll_to(&self.scroll, y);
+    }
+
+    fn bar<V: 'static>(
+        &self,
+        c: BarColors,
+        cx: &mut Context<V>,
+        me: fn(&mut V) -> &mut ScrollPanel,
+    ) -> Option<AnyElement> {
+        let (top, h) = self.thumb()?;
+        Some(
+            div()
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .right_0()
+                .w(px(BAR_W))
+                .cursor_default()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |v, ev: &MouseDownEvent, _, cx| {
+                        let p = me(v);
+                        p.dragging = true;
+                        p.scroll_to(ev.position.y);
+                        cx.stop_propagation();
+                        cx.notify();
+                    }),
+                )
+                .child(thumb_div(
+                    top,
+                    h,
+                    if self.dragging { c.held } else { c.thumb },
+                ))
+                .into_any_element(),
+        )
+    }
+}
+
+/// `el`, scrolling up and down: what `overflow_y_scroll` does, which only
+/// this file may (clippy.toml), so nothing scrolls without its bar.
+fn scrolls(mut el: Stateful<Div>) -> Stateful<Div> {
+    el.style().overflow.y = Some(Overflow::Scroll);
+    el
+}
+
+/// The thumb's top and height in the track, if there's more than fits.
+fn thumb(scroll: &ScrollHandle) -> Option<(f32, f32)> {
+    let view = scroll.bounds().size.height.as_f32();
+    let max = scroll.max_offset().y.as_f32();
+    if view <= 0.0 || max <= 0.5 {
+        return None;
+    }
+    let h = (view * view / (view + max)).max(24.0);
+    let scrolled = (-scroll.offset().y.as_f32()).clamp(0.0, max);
+    Some((scrolled / max * (view - h), h))
+}
+
+/// Scroll so the thumb's middle is at `y` (window coordinates).
+fn scroll_to(scroll: &ScrollHandle, y: Pixels) {
+    let track = scroll.bounds();
+    let Some((_, h)) = thumb(scroll) else { return };
+    let view = track.size.height.as_f32();
+    let max = scroll.max_offset().y.as_f32();
+    let at = ((y - track.origin.y).as_f32() - h / 2.0) / (view - h).max(1.0);
+    let mut offset = scroll.offset();
+    offset.y = px(-(at.clamp(0.0, 1.0) * max));
+    scroll.set_offset(offset);
+}
+
+fn thumb_div(top: f32, h: f32, color: gpui::Hsla) -> Div {
+    div()
+        .absolute()
+        .right(px(2.0))
+        .top(px(top))
+        .w(px(6.0))
+        .h(px(h))
+        .rounded_full()
+        .bg(color)
+}
+
+/// A column that scrolls up and down, with the bar over its right edge
+/// when there's more than fits.
+///
+/// Style it as its place needs: sized (`size_full`, `flex_1`) it fills
+/// that; with only a `max_h` it's as tall as what it holds up to that,
+/// then scrolls. Its children go in a column inside what scrolls;
+/// [`Panel::content`] styles that column (padding, gaps). Handlers go on it
+/// as on a div. It keeps its place and the bar's drag itself, by `id`;
+/// [`Panel::track`] gives it a handle instead, to scroll it from code.
+pub fn panel(id: impl Into<ElementId>, c: impl Into<BarColors>) -> Panel {
+    let id = id.into();
+    Panel {
+        outer: div().id(id.clone()),
+        id,
+        content: div(),
+        handle: None,
+        colors: c.into(),
+        children: Vec::new(),
+    }
+}
+
+#[derive(IntoElement)]
+pub struct Panel {
+    id: ElementId,
+    outer: Stateful<Div>,
+    content: Div,
+    handle: Option<ScrollHandle>,
+    colors: BarColors,
+    children: Vec<AnyElement>,
+}
+
+impl Panel {
+    /// Scrolled by `handle`, which code can read and move.
+    pub fn track(mut self, handle: &ScrollHandle) -> Self {
+        self.handle = Some(handle.clone());
+        self
+    }
+
+    /// Styles the column the children are in (padding, gaps).
+    pub fn content(mut self, style: impl FnOnce(Div) -> Div) -> Self {
+        self.content = style(self.content);
+        self
+    }
+}
+
+impl Styled for Panel {
+    fn style(&mut self) -> &mut StyleRefinement {
+        self.outer.style()
+    }
+}
+
+impl InteractiveElement for Panel {
+    fn interactivity(&mut self) -> &mut Interactivity {
+        self.outer.interactivity()
+    }
+}
+
+impl StatefulInteractiveElement for Panel {}
+
+impl ParentElement for Panel {
+    fn extend(&mut self, elements: impl IntoIterator<Item = AnyElement>) {
+        self.children.extend(elements);
+    }
+}
+
+/// A [`Panel`]'s own place, and whether its thumb is held.
+struct Kept {
+    scroll: ScrollHandle,
+    dragging: bool,
+}
+
+impl RenderOnce for Panel {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let kept = window.use_keyed_state((self.id.clone(), "scroll"), cx, |_, _| Kept {
+            scroll: ScrollHandle::new(),
+            dragging: false,
+        });
+        let (scroll, dragging) = {
+            let k = kept.read(cx);
+            (
+                self.handle.clone().unwrap_or_else(|| k.scroll.clone()),
+                k.dragging,
+            )
+        };
+        // Known once laid out: draw again then, so the bar shows from the
+        // start, and once more if whether it's needed has changed.
+        if scroll.bounds().size.height <= px(0.0) {
+            window.request_animation_frame();
+        }
+        let shown = thumb(&scroll);
+        let view = window.current_view();
+        let c = self.colors;
+        let bar = shown.map(|(top, h)| {
+            let (kept, scroll) = (kept.clone(), scroll.clone());
+            div()
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .right_0()
+                .w(px(BAR_W))
+                .cursor_default()
+                .on_mouse_down(MouseButton::Left, move |ev: &MouseDownEvent, _, cx| {
+                    kept.update(cx, |k, cx| {
+                        k.dragging = true;
+                        cx.notify();
+                    });
+                    scroll_to(&scroll, ev.position.y);
+                    cx.stop_propagation();
+                })
+                .child(thumb_div(top, h, if dragging { c.held } else { c.thumb }))
+        });
+        let (moved, released) = (kept.clone(), kept.clone());
+        let (moving, watched) = (scroll.clone(), scroll.clone());
+        // A column whose one item may shrink below what it holds
+        // (`min_h_0`), so a `max_h` on the panel limits it and it scrolls.
+        self.outer
+            .relative()
+            .flex()
+            .flex_col()
+            .min_h(px(0.0))
+            .on_mouse_move(move |ev: &MouseMoveEvent, _, cx| {
+                if moved.read(cx).dragging {
+                    if ev.pressed_button == Some(MouseButton::Left) {
+                        scroll_to(&moving, ev.position.y);
+                    } else {
+                        moved.update(cx, |k, _| k.dragging = false);
+                    }
+                    cx.notify(view);
+                }
+            })
+            .on_mouse_up(MouseButton::Left, move |_, _, cx| {
+                if released.read(cx).dragging {
+                    released.update(cx, |k, cx| {
+                        k.dragging = false;
+                        cx.notify();
+                    });
+                }
+            })
+            .child(
+                scrolls(div().id("scrolls"))
+                    .flex_auto()
+                    .min_h(px(0.0))
+                    .track_scroll(&scroll)
+                    .on_scroll(move |_, _, cx| cx.notify(view))
+                    // Room for the bar, when it's there.
+                    .child(
+                        self.content
+                            .flex()
+                            .flex_col()
+                            .when(shown.is_some(), |d| d.pr(px(BAR_W + 4.0)))
+                            .children(self.children),
+                    ),
+            )
+            .children(bar)
+            .child(
+                gpui::canvas(
+                    move |_, _, cx| {
+                        let now = watched.bounds().size.height > px(0.0)
+                            && watched.max_offset().y.as_f32() > 0.5;
+                        if now != shown.is_some() {
+                            cx.defer(move |cx| cx.notify(view));
+                        }
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .size_0(),
+            )
+    }
+}

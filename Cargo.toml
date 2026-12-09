@@ -1,0 +1,23 @@
+[workspace]
+resolver = "3"
+members = ["crates/gpui-plus"]
+# Patched copies of GPUI's crates, which apps patch in: not built here
+# except as gpui-plus's dependencies.
+exclude = ["patches"]
+
+[workspace.package]
+edition = "2024"
+rust-version = "1.89"
+license = "MPL-2.0"
+repository = "https://github.com/sanford/gpui-plus"
+
+# GPUI as gpui-pre publishes Zed's snapshots: 0.3.16 is zed@344bcda, the
+# snapshot gpui-kit 0.13 pins. Patched (see patches/README.md); an app
+# using these patches puts the same table in its own Cargo.toml.
+[patch.crates-io]
+gpui-pre = { path = "patches/gpui-pre" }
+gpui-pre-macos = { path = "patches/gpui-pre-macos" }
+gpui-pre-apple = { path = "patches/gpui-pre-apple" }
+gpui-pre-windows = { path = "patches/gpui-pre-windows" }
+gpui-pre-linux = { path = "patches/gpui-pre-linux" }
+gpui-pre-wgpu = { path = "patches/gpui-pre-wgpu" }
