@@ -1283,6 +1283,14 @@ impl MacWindow {
             native_view,
             setLayerContentsRedrawPolicy: NSViewLayerContentsRedrawPolicy::DuringViewResize
             ];
+            // Mini patch: a frame drawn at a size the window has since left
+            // shows as drawn, at the top left, not stretched to the new size,
+            // which shook the content as the window was resized (as
+            // Avalonia's AvnView). AppKit sets the layer's gravity from this.
+            let _: () = msg_send![
+            native_view,
+            setLayerContentsPlacement: objc2_app_kit::NSViewLayerContentsPlacement::TopLeft
+            ];
 
             let native_view: *mut AnyObject = msg_send![native_view, autorelease];
             let _: () = msg_send![content_view, addSubview: native_view];

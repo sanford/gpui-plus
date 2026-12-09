@@ -21,6 +21,12 @@ with gpui-kit, and drop a change once upstream has it.
   `-wgpu` (cosmic-text, used on Linux).
 - **Asking for attention on Wayland** (Alto patch): xdg-activation, which
   upstream leaves empty. `-linux`.
+- **Steady while a window is resized on macOS** (Mini patch): the content
+  shook as the edge was dragged. The view pins a frame to the top left
+  rather than stretching it to the new size (`layerContentsPlacement`), and
+  a frame drawn during the resize first lets the frames already sent
+  finish, so none at an older size lands after it. Both as Avalonia does.
+  `-macos`, `-apple`.
 
 gpui-pre's examples are left out of `gpui-pre`.
 

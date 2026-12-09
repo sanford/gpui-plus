@@ -475,6 +475,16 @@ impl MetalRenderer {
             self.shows_native_views = shows_native_views;
             layer.setOpaque(self.opaque && !shows_native_views);
         }
+        // Mini patch: a frame drawn as the window resizes, presented with
+        // the window's own change, first lets every frame already sent
+        // finish, so none drawn at an older size lands after it (as
+        // Avalonia's Metal target does).
+        if self.presents_with_transaction
+            && let Some(flush) = self.command_queue.commandBuffer()
+        {
+            flush.commit();
+            flush.waitUntilCompleted();
+        }
         let Some(drawable) = layer.nextDrawable() else {
             log::error!(
                 "failed to retrieve next drawable, drawable size: {:?}",
