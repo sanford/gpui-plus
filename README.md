@@ -15,15 +15,15 @@ An app uses both:
 
 ```toml
 [dependencies]
-gpui-plus = { path = "../gpui-plus/crates/gpui-plus" }
+gpui-plus = { git = "https://github.com/sanford/gpui-plus" }
 
 [patch.crates-io]
-gpui-pre = { path = "../gpui-plus/patches/gpui-pre" }
-gpui-pre-macos = { path = "../gpui-plus/patches/gpui-pre-macos" }
-gpui-pre-apple = { path = "../gpui-plus/patches/gpui-pre-apple" }
-gpui-pre-windows = { path = "../gpui-plus/patches/gpui-pre-windows" }
-gpui-pre-linux = { path = "../gpui-plus/patches/gpui-pre-linux" }
-gpui-pre-wgpu = { path = "../gpui-plus/patches/gpui-pre-wgpu" }
+gpui-pre = { git = "https://github.com/sanford/gpui-plus" }
+gpui-pre-macos = { git = "https://github.com/sanford/gpui-plus" }
+gpui-pre-apple = { git = "https://github.com/sanford/gpui-plus" }
+gpui-pre-windows = { git = "https://github.com/sanford/gpui-plus" }
+gpui-pre-linux = { git = "https://github.com/sanford/gpui-plus" }
+gpui-pre-wgpu = { git = "https://github.com/sanford/gpui-plus" }
 ```
 
 and keeps anything from scrolling without a bar, in its `clippy.toml`:
@@ -38,3 +38,9 @@ disallowed-methods = [
 
 What goes here: something a second app needs. One app's code stays in
 that app until another wants it.
+
+## License
+
+The `gpui-plus` crate is MPL-2.0 (`crates/gpui-plus/LICENSE`). The
+crates in `patches/` are Zed's, Apache-2.0 (`LICENSE-APACHE` in each);
+`patches/README.md` lists what was changed in them.
