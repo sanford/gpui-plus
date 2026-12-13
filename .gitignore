@@ -1,1 +1,3 @@
 /target
+# A patch crate built on its own (its tests) makes its own lockfile.
+patches/*/Cargo.lock
