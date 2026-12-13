@@ -1126,10 +1126,14 @@ impl MacWindow {
                 deprecated,
                 reason = "File-drop decoding expects a property-list array of paths; replacing NSFilenamesPboardType requires migrating both registration and decoding to file URLs"
             )]
+            // Files, and a picture dragged out of a browser, which carries
+            // its bytes and no file (`dragged_picture`).
+            let mut dragged_types = vec![NSFilenamesPboardType.retain()];
+            dragged_types.extend(DRAGGED_PICTURE_TYPES.iter().map(|(uti, _)| NSString::from_str(uti)));
+            let dragged_types: Vec<&NSString> = dragged_types.iter().map(|t| &**t).collect();
             let () = msg_send![
                 native_window,
-                registerForDraggedTypes:
-                    &*NSArray::from_slice(&[NSFilenamesPboardType])
+                registerForDraggedTypes: &*NSArray::from_slice(&dragged_types)
             ];
             let () = msg_send![
                 native_window,
@@ -4177,6 +4181,104 @@ extern "C" fn perform_drag_operation(
     send_file_drop_event(window_state, FileDropEvent::Submit { position }).to_objc()
 }
 
+/// The picture types a browser's drag carries in place of a file, best
+/// first: the original's own bytes before the TIFF the browser makes of it.
+const DRAGGED_PICTURE_TYPES: &[(&str, &str)] = &[
+    ("org.webmproject.webp", "webp"),
+    ("public.png", "png"),
+    ("public.jpeg", "jpg"),
+    ("com.compuserve.gif", "gif"),
+    ("public.heic", "heic"),
+    ("public.tiff", "tiff"),
+];
+
+thread_local! {
+    /// The last drag's picture, written once, by the pasteboard's change
+    /// count: a drag goes in and out of a window, and through several.
+    static DRAGGED_PICTURE: std::cell::RefCell<Option<(NSInteger, ExternalPaths)>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// A picture dragged out of a browser (Chrome and Safari give its bytes,
+/// and a promise of a file, but no file), as a file: written under the
+/// temporary folder, named for its address, so a drop takes it as it does
+/// a file from the Finder. A TIFF, which browsers make of any picture, is
+/// written as a PNG.
+fn dragged_picture(pasteboard: *mut AnyObject) -> Option<ExternalPaths> {
+    let change: NSInteger = unsafe { msg_send![pasteboard, changeCount] };
+    if let Some(paths) = DRAGGED_PICTURE.with(|last| {
+        last.borrow().as_ref().filter(|(at, _)| *at == change).map(|(_, paths)| paths.clone())
+    }) {
+        return Some(paths);
+    }
+    let (bytes, ext) = DRAGGED_PICTURE_TYPES.iter().find_map(|(uti, ext)| {
+        let kind = NSString::from_str(uti);
+        let data: Option<Retained<objc2_foundation::NSData>> =
+            unsafe { msg_send![pasteboard, dataForType: &*kind] };
+        let data = data?;
+        if *ext == "tiff" {
+            return tiff_as_png(&data).map(|png| (png, "png")).or_else(|| Some((data.to_vec(), "tiff")));
+        }
+        Some((data.to_vec(), *ext))
+    })?;
+    let dir = std::env::temp_dir().join("gpui-dragged").join(change.to_string());
+    std::fs::create_dir_all(&dir).log_err()?;
+    let path = dir.join(format!("{}.{ext}", dragged_name(pasteboard)));
+    std::fs::write(&path, bytes).log_err()?;
+    let paths = ExternalPaths(SmallVec::from_iter([path]));
+    DRAGGED_PICTURE.with(|last| *last.borrow_mut() = Some((change, paths.clone())));
+    Some(paths)
+}
+
+/// A TIFF as a PNG.
+fn tiff_as_png(tiff: &objc2_foundation::NSData) -> Option<Vec<u8>> {
+    const PNG: NSUInteger = 4; // NSBitmapImageFileTypePNG
+    unsafe {
+        let rep: Option<Retained<AnyObject>> = msg_send![class!(NSBitmapImageRep), imageRepWithData: tiff];
+        let rep = rep?;
+        let none: Retained<AnyObject> = msg_send![class!(NSDictionary), dictionary];
+        let png: Option<Retained<objc2_foundation::NSData>> =
+            msg_send![&*rep, representationUsingType: PNG, properties: &*none];
+        png.map(|png| png.to_vec())
+    }
+}
+
+/// A dragged picture's name: the last part of its address, without its
+/// extension, or "Dragged Picture".
+fn dragged_name(pasteboard: *mut AnyObject) -> String {
+    let kind = NSString::from_str("public.url");
+    let url: Option<Retained<NSString>> = unsafe { msg_send![pasteboard, stringForType: &*kind] };
+    let name = url.map(|url| url.to_string()).and_then(|url| picture_name(&url));
+    name.unwrap_or_else(|| "Dragged Picture".to_owned())
+}
+
+/// The file name in an address, without its extension, decoded and made
+/// safe for a file: `https://x.org/a/My%20Cat.webp?w=2` is `My Cat`.
+fn picture_name(url: &str) -> Option<String> {
+    let path = url.split(['?', '#']).next()?;
+    let last = path.trim_end_matches('/').rsplit('/').next()?;
+    let stem = last.rsplit_once('.').map_or(last, |(stem, _)| stem);
+    let mut bytes = Vec::with_capacity(stem.len());
+    let mut chars = stem.bytes();
+    while let Some(b) = chars.next() {
+        if b == b'%' {
+            let hex: Vec<u8> = chars.by_ref().take(2).collect();
+            match std::str::from_utf8(&hex).ok().and_then(|h| u8::from_str_radix(h, 16).ok()) {
+                Some(v) => bytes.push(v),
+                None => bytes.extend_from_slice(&hex),
+            }
+        } else {
+            bytes.push(b);
+        }
+    }
+    let name: String = String::from_utf8_lossy(&bytes)
+        .chars()
+        .map(|c| if c.is_control() || matches!(c, '/' | ':' | '\\') { ' ' } else { c })
+        .collect();
+    let name: String = name.trim().chars().take(100).collect();
+    (!name.is_empty() && !name.contains("://") && name != "." && name != "..").then_some(name)
+}
+
 fn external_paths_from_event(dragging_info: *mut AnyObject) -> Option<ExternalPaths> {
     let mut paths = SmallVec::new();
     let pasteboard: *mut AnyObject = unsafe { msg_send![dragging_info, draggingPasteboard] };
@@ -4189,7 +4291,9 @@ fn external_paths_from_event(dragging_info: *mut AnyObject) -> Option<ExternalPa
     )]
     let filenames: *mut NSArray<NSString> =
         unsafe { msg_send![pasteboard, propertyListForType: NSFilenamesPboardType] };
-    let filenames = unsafe { filenames.as_ref() }?;
+    let Some(filenames) = (unsafe { filenames.as_ref() }) else {
+        return dragged_picture(pasteboard);
+    };
     for file in filenames {
         let path = unsafe {
             let f = file.UTF8String();
@@ -4525,6 +4629,15 @@ extern "C" fn toggle_tab_bar(this: &AnyObject, _sel: Sel, _id: *mut AnyObject) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_dragged_pictures_name_comes_from_its_address() {
+        assert_eq!(picture_name("https://x.org/a/My%20Cat.webp?w=2#top").as_deref(), Some("My Cat"));
+        assert_eq!(picture_name("https://x.org/img/photo.jpeg").as_deref(), Some("photo"));
+        assert_eq!(picture_name("https://x.org/a%2Fb:c").as_deref(), Some("a b c"));
+        assert_eq!(picture_name("https://x.org/"), None);
+        assert_eq!(picture_name(""), None);
+    }
 
     #[test]
     fn display_id_for_screen_handles_missing_metadata() {
