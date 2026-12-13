@@ -1060,6 +1060,11 @@ pub(crate) struct Frame {
     pub(crate) dispatch_tree: DispatchTree,
     pub(crate) scene: Scene,
     pub(crate) hitboxes: Vec<Hitbox>,
+    /// The element (by id) each hitbox is for, when it has one: what keeps a capture of the
+    /// pointer on its element as it's drawn again, with a new hitbox each frame.
+    pub(crate) hitbox_elements: FxHashMap<HitboxId, GlobalElementId>,
+    /// The hitbox of the element that has captured the pointer, in this frame.
+    pub(crate) captured_hitbox: Option<HitboxId>,
     pub(crate) window_control_hitboxes: Vec<(WindowControlArea, Hitbox)>,
     pub(crate) deferred_draws: Vec<DeferredDraw>,
     pub(crate) input_handlers: Vec<Option<PlatformInputHandler>>,
@@ -1118,6 +1123,8 @@ impl Frame {
             dispatch_tree,
             scene: Scene::default(),
             hitboxes: Vec::new(),
+            hitbox_elements: FxHashMap::default(),
+            captured_hitbox: None,
             window_control_hitboxes: Vec::new(),
             deferred_draws: Vec::new(),
             input_handlers: Vec::new(),
@@ -1150,6 +1157,8 @@ impl Frame {
         self.cursor_styles.clear();
         self.painted_images.clear();
         self.hitboxes.clear();
+        self.hitbox_elements.clear();
+        self.captured_hitbox = None;
         self.window_control_hitboxes.clear();
         self.deferred_draws.clear();
         self.tab_stops.clear();
@@ -1538,6 +1547,9 @@ pub struct Window {
     /// The hitbox that has captured the pointer, if any.
     /// While captured, mouse events route to this hitbox regardless of hit testing.
     captured_hitbox: Option<HitboxId>,
+    /// The element that has captured the pointer, if its hitbox has an element id: the
+    /// capture follows it from frame to frame, as each frame gives it a new hitbox.
+    captured_element: Option<GlobalElementId>,
     #[cfg(any(feature = "inspector", debug_assertions))]
     inspector: Option<Entity<Inspector>>,
     #[cfg(feature = "profiler")]
@@ -2737,6 +2749,7 @@ impl Window {
             client_inset: None,
             image_cache_stack: Vec::new(),
             captured_hitbox: None,
+            captured_element: None,
             #[cfg(any(feature = "inspector", debug_assertions))]
             inspector: None,
             #[cfg(feature = "profiler")]
@@ -4066,11 +4079,24 @@ impl Window {
     /// The capture is automatically released on mouse up.
     pub fn capture_pointer(&mut self, hitbox_id: HitboxId) {
         self.captured_hitbox = Some(hitbox_id);
+        // Each frame gives an element a new hitbox: remember the element, when the hitbox
+        // has one, and its hitbox in each frame after is the captured one.
+        self.captured_element = self.rendered_frame.hitbox_elements.get(&hitbox_id).cloned();
+    }
+
+    /// Record that `hitbox` is the element `element`'s, in the frame being drawn. If that
+    /// element has captured the pointer, the capture moves to this hitbox from this frame.
+    pub fn set_hitbox_element(&mut self, hitbox: HitboxId, element: &GlobalElementId) {
+        if self.captured_element.as_ref() == Some(element) {
+            self.next_frame.captured_hitbox = Some(hitbox);
+        }
+        self.next_frame.hitbox_elements.insert(hitbox, element.clone());
     }
 
     /// Releases any active pointer capture.
     pub fn release_pointer(&mut self) {
         self.captured_hitbox = None;
+        self.captured_element = None;
     }
 
     /// Returns the hitbox that has captured the pointer, if any.
@@ -4220,6 +4246,13 @@ impl Window {
         let previous_focus_path = self.rendered_frame.focus_path();
         let previous_window_active = self.rendered_frame.window_active;
         mem::swap(&mut self.rendered_frame, &mut self.next_frame);
+        // The captured element's hitbox in the frame now shown. If it wasn't drawn again
+        // (a view reused as it was keeps its hitboxes), the one it had still is.
+        if self.captured_element.is_some()
+            && let Some(hitbox) = self.rendered_frame.captured_hitbox
+        {
+            self.captured_hitbox = Some(hitbox);
+        }
         self.scene_animation_interval
             .set(self.rendered_frame.scene.animation_frame_interval());
         self.next_frame.clear();
@@ -4726,6 +4759,19 @@ impl Window {
     }
 
     pub(crate) fn reuse_prepaint(&mut self, range: Range<PrepaintStateIndex>) {
+        // A reused view keeps its hitboxes, and whose each one is.
+        for hitbox in
+            &self.rendered_frame.hitboxes[range.start.hitboxes_index..range.end.hitboxes_index]
+        {
+            if let Some(element) = self.rendered_frame.hitbox_elements.get(&hitbox.id) {
+                if self.captured_element.as_ref() == Some(element) {
+                    self.next_frame.captured_hitbox = Some(hitbox.id);
+                }
+                self.next_frame
+                    .hitbox_elements
+                    .insert(hitbox.id, element.clone());
+            }
+        }
         self.next_frame.hitboxes.extend(
             self.rendered_frame.hitboxes[range.start.hitboxes_index..range.end.hitboxes_index]
                 .iter()
@@ -6949,6 +6995,7 @@ impl Window {
         // Auto-release pointer capture on mouse up
         if event.is::<MouseUpEvent>() && self.captured_hitbox.is_some() {
             self.captured_hitbox = None;
+            self.captured_element = None;
         }
 
         // Runs after the listeners so that a drag they start takes effect in this event. Resolving

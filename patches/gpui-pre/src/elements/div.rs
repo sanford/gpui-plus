@@ -118,6 +118,15 @@ impl Interactivity {
         }
     }
 
+    /// Capture the mouse when the given button is pressed on this element: until it's released,
+    /// this element counts as hovered, so its mouse move and mouse up listeners keep firing
+    /// wherever the pointer goes, in or out of the window (see [`Window::capture_pointer`]).
+    /// Give the element an id, so the capture lasts while it's drawn again.
+    /// The imperative API equivalent of [`InteractiveElement::capture_mouse`].
+    pub fn capture_mouse(&mut self, button: MouseButton) {
+        self.capture_mouse = Some(button);
+    }
+
     /// Bind the given callback to the mouse down event for the given mouse button, during the bubble phase.
     /// The imperative API equivalent of [`InteractiveElement::on_mouse_down`].
     ///
@@ -881,6 +890,16 @@ pub trait InteractiveElement: Sized {
             group: group_name.into(),
             style: Box::new(f(StyleRefinement::default())),
         });
+        self
+    }
+
+    /// Capture the mouse when the given button is pressed on this element: until it's released,
+    /// this element counts as hovered, so its mouse move and mouse up listeners keep firing
+    /// wherever the pointer goes, in or out of the window. For a drag that should follow the
+    /// pointer past the element, such as a scrollbar's thumb or a divider.
+    /// The fluent API equivalent to [`Interactivity::capture_mouse`].
+    fn capture_mouse(mut self, button: MouseButton) -> Self {
+        self.interactivity().capture_mouse(button);
         self
     }
 
@@ -2253,6 +2272,8 @@ pub struct Interactivity {
     )>,
     pub(crate) group_drag_over_styles: Vec<(TypeId, GroupStyle)>,
     pub(crate) mouse_down_listeners: Vec<MouseDownListener>,
+    /// The button whose press captures the mouse for this element ([`Self::capture_mouse`]).
+    pub(crate) capture_mouse: Option<MouseButton>,
     pub(crate) mouse_up_listeners: Vec<MouseUpListener>,
     pub(crate) mouse_pressure_listeners: Vec<MousePressureListener>,
     pub(crate) mouse_move_listeners: Vec<MouseMoveListener>,
@@ -2478,7 +2499,13 @@ impl Interactivity {
                         style.overflow_mask(bounds, window.rem_size()),
                         |window| {
                             let hitbox = if self.should_insert_hitbox(&style, window, cx) {
-                                Some(window.insert_hitbox(bounds, self.hitbox_behavior))
+                                let hitbox = window.insert_hitbox(bounds, self.hitbox_behavior);
+                                // Whose it is, so a capture of the pointer follows this
+                                // element to its hitbox in the frames after.
+                                if let Some(global_id) = global_id {
+                                    window.set_hitbox_element(hitbox.id, global_id);
+                                }
+                                Some(hitbox)
                             } else {
                                 None
                             };
@@ -2522,6 +2549,7 @@ impl Interactivity {
             || !self.mouse_up_listeners.is_empty()
             || !self.mouse_pressure_listeners.is_empty()
             || !self.mouse_down_listeners.is_empty()
+            || self.capture_mouse.is_some()
             || !self.mouse_move_listeners.is_empty()
             || !self.mouse_exit_listeners.is_empty()
             || !self.file_drop_exit_listeners.is_empty()
@@ -2896,6 +2924,20 @@ impl Interactivity {
                     // If there is a parent that is also focusable, prevent it
                     // from transferring focus because we already did so.
                     window.prevent_default();
+                }
+            });
+        }
+
+        if let Some(button) = self.capture_mouse {
+            let hitbox = hitbox.clone();
+            // In the capture phase, so a listener that stops the press from propagating
+            // can't keep it from being captured.
+            window.on_mouse_event(move |event: &MouseDownEvent, phase, window, _| {
+                if phase == DispatchPhase::Capture
+                    && event.button == button
+                    && hitbox.is_hovered(window)
+                {
+                    window.capture_pointer(hitbox.id);
                 }
             });
         }
