@@ -18,9 +18,9 @@
 //! the README); the two here set the style themselves.
 
 use gpui::{
-    AnyElement, App, Context, DispatchPhase, Div, ElementId, Interactivity, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Overflow, Pixels, ScrollHandle, Stateful,
-    StyleRefinement, UniformListScrollHandle, Window, div, prelude::*, px,
+    AnyElement, App, Context, Div, ElementId, Interactivity, MouseButton, MouseDownEvent,
+    MouseMoveEvent, Overflow, Pixels, ScrollHandle, Stateful, StyleRefinement,
+    UniformListScrollHandle, Window, div, prelude::*, px,
 };
 
 /// The thumb's color, and its color while held.
@@ -116,27 +116,10 @@ impl ScrollPanel {
         if self.scroll.bounds().size.height <= px(0.0) {
             window.request_animation_frame();
         }
-        // A held thumb follows the pointer anywhere, out of the window too:
-        // the window's moves, not the panel's, which stop at its edge.
-        let this = cx.weak_entity();
-        let follow = self.dragging.map(|grab| {
-            follow_drag(move |ev, cx| {
-                this.update(cx, |v, cx| {
-                    let p = me(v);
-                    match ev {
-                        Some(at) => scroll_to(&p.scroll, at.y, grab),
-                        None => p.dragging = None,
-                    }
-                    cx.notify();
-                })
-                .ok();
-            })
-        });
         div()
             .relative()
             .min_h(px(0.0))
             .child(scrolling)
-            .children(follow)
             .children(self.bar(c.into(), cx, me))
             // The bar is drawn from the last layout's sizes: once this one
             // is laid out, if whether there's more than fits has changed
@@ -187,6 +170,9 @@ impl ScrollPanel {
                     me(v).hovered = *hovered;
                     cx.notify();
                 }))
+                // Held, it keeps the mouse: its moves and release come here
+                // wherever the pointer goes, out of the window too.
+                .capture_mouse(MouseButton::Left)
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |v, ev: &MouseDownEvent, _, cx| {
@@ -196,6 +182,25 @@ impl ScrollPanel {
                         scroll_to(&p.scroll, ev.position.y, grab);
                         cx.stop_propagation();
                         cx.notify();
+                    }),
+                )
+                .on_mouse_move(cx.listener(move |v, ev: &MouseMoveEvent, _, cx| {
+                    let p = me(v);
+                    if let Some(grab) = p.dragging {
+                        if ev.pressed_button == Some(MouseButton::Left) {
+                            scroll_to(&p.scroll, ev.position.y, grab);
+                        } else {
+                            p.dragging = None;
+                        }
+                        cx.notify();
+                    }
+                }))
+                .on_mouse_up(
+                    MouseButton::Left,
+                    cx.listener(move |v, _, _, cx| {
+                        if me(v).dragging.take().is_some() {
+                            cx.notify();
+                        }
                     }),
                 )
                 .child(thumb_div(top, h, wide, if wide { c.held } else { c.thumb }))
@@ -253,40 +258,6 @@ fn scroll_to(scroll: &ScrollHandle, y: Pixels, grab: f32) {
 }
 
 /// The thumb, `wide` under the pointer or held, in the middle of the track.
-/// For a drag held with the left button (a thumb, a divider): an element
-/// that, while it's drawn, hears every move of the pointer, in the window or
-/// out of it, as `on(Some(position))`, and the button's release (or a move
-/// without it) as `on(None)`. An element's own mouse handlers only hear the
-/// pointer while it's over the element, so a drag stops at the window's
-/// edge; draw this only while the drag lasts.
-pub fn follow_drag(
-    on: impl Fn(Option<gpui::Point<Pixels>>, &mut App) + 'static,
-) -> impl IntoElement {
-    let on = std::rc::Rc::new(on);
-    gpui::canvas(
-        |_, _, _| {},
-        move |_, _, window, _| {
-            let moved = on.clone();
-            window.on_mouse_event(move |ev: &MouseMoveEvent, phase, _, cx| {
-                if phase == DispatchPhase::Bubble {
-                    moved(
-                        (ev.pressed_button == Some(MouseButton::Left)).then_some(ev.position),
-                        cx,
-                    );
-                }
-            });
-            let released = on.clone();
-            window.on_mouse_event(move |ev: &MouseUpEvent, phase, _, cx| {
-                if phase == DispatchPhase::Bubble && ev.button == MouseButton::Left {
-                    released(None, cx);
-                }
-            });
-        },
-    )
-    .absolute()
-    .size_0()
-}
-
 fn thumb_div(top: f32, h: f32, wide: bool, color: gpui::Hsla) -> Div {
     let w = if wide { THUMB_WIDE } else { THUMB_W };
     div()
@@ -396,6 +367,7 @@ impl RenderOnce for Panel {
         let c = self.colors;
         let bar = shown.map(|(top, h)| {
             let (kept, hover, scroll) = (kept.clone(), kept.clone(), scroll.clone());
+            let (moved, moving, released) = (kept.clone(), scroll.clone(), kept.clone());
             div()
                 .id("scrollbar")
                 .absolute()
@@ -410,6 +382,9 @@ impl RenderOnce for Panel {
                         cx.notify();
                     });
                 })
+                // Held, it keeps the mouse: its moves and release come here
+                // wherever the pointer goes, out of the window too.
+                .capture_mouse(MouseButton::Left)
                 .on_mouse_down(MouseButton::Left, move |ev: &MouseDownEvent, _, cx| {
                     let grab = press(&scroll, ev.position.y);
                     kept.update(cx, |k, cx| {
@@ -419,17 +394,25 @@ impl RenderOnce for Panel {
                     scroll_to(&scroll, ev.position.y, grab);
                     cx.stop_propagation();
                 })
+                .on_mouse_move(move |ev: &MouseMoveEvent, _, cx| {
+                    if let Some(grab) = moved.read(cx).dragging {
+                        if ev.pressed_button == Some(MouseButton::Left) {
+                            scroll_to(&moving, ev.position.y, grab);
+                        } else {
+                            moved.update(cx, |k, _| k.dragging = None);
+                        }
+                        cx.notify(view);
+                    }
+                })
+                .on_mouse_up(MouseButton::Left, move |_, _, cx| {
+                    if released.read(cx).dragging.is_some() {
+                        released.update(cx, |k, cx| {
+                            k.dragging = None;
+                            cx.notify();
+                        });
+                    }
+                })
                 .child(thumb_div(top, h, wide, if wide { c.held } else { c.thumb }))
-        });
-        let follow = kept.read(cx).dragging.map(|grab| {
-            let (kept, scroll) = (kept.clone(), scroll.clone());
-            follow_drag(move |ev, cx| {
-                match ev {
-                    Some(at) => scroll_to(&scroll, at.y, grab),
-                    None => kept.update(cx, |k, _| k.dragging = None),
-                }
-                cx.notify(view);
-            })
         });
         let watched = scroll.clone();
         // A column whose one item may shrink below what it holds
@@ -439,7 +422,6 @@ impl RenderOnce for Panel {
             .flex()
             .flex_col()
             .min_h(px(0.0))
-            .children(follow)
             .child(
                 scrolls(div().id("scrolls"))
                     .flex_auto()
