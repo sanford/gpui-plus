@@ -28,6 +28,13 @@ with gpui-kit, and drop a change once upstream has it.
   finish, so none at an older size lands after it. Both as Avalonia does.
   `-macos`, `-apple`.
 
+- **A picture under the pointer when a file drag leaves the window** (Mini
+  patch): `FileDragPaths::with_image(DragImage)`, shown by macOS (the first
+  dragging item's contents), Windows (the shell's drag image helper) and
+  Wayland (the drag's icon surface) in place of the files' icons. Offered
+  upstream from sanford/gpui's `external-drag-image`. `gpui-pre`,
+  `-macos`, `-windows`, `-linux`.
+
 gpui-pre's examples are left out of `gpui-pre`.
 
 ## Moving to a new snapshot

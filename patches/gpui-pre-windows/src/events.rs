@@ -1354,7 +1354,7 @@ impl WindowsWindowInner {
     // Mini patch (zed#66635, Windows file drag-out).
     fn handle_start_external_drag(&self, handle: HWND) -> Option<isize> {
         let paths = self.state.pending_external_drag.take()?;
-        start_file_drag(handle, &paths).log_err();
+        start_file_drag(handle, &paths, self.state.scale_factor.get()).log_err();
         if let Some(mut func) = self.state.callbacks.input.take() {
             func(PlatformInput::FileDrop(FileDropEvent::Ended));
             self.state.callbacks.input.set(Some(func));

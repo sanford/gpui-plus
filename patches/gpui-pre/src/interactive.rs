@@ -1,9 +1,10 @@
 use crate::{
-    BackGestureEvent, Bounds, Capslock, Context, Empty, IntoElement, Keystroke, LongPressEvent,
-    Modifiers, Pixels, Point, Render, TouchDragEvent, Window, point, seal::Sealed,
+    BackGestureEvent, Bounds, Capslock, Context, DevicePixels, Empty, IntoElement, Keystroke,
+    LongPressEvent, Modifiers, Pixels, Point, Render, RenderImage, Size, TouchDragEvent, Window,
+    point, seal::Sealed, size,
 };
 use smallvec::SmallVec;
-use std::{any::Any, fmt::Debug, ops::Deref, path::PathBuf};
+use std::{any::Any, fmt::Debug, ops::Deref, path::PathBuf, sync::Arc};
 
 /// An event from a platform input source.
 pub trait InputEvent: Sealed + 'static {
@@ -732,17 +733,123 @@ pub enum ExternalDragPayload {
 /// Paths handed to the platform for a native file drag. Directory metadata is
 /// provided by the caller to avoid querying it when the platform drag starts.
 #[derive(Debug, Clone, Default, Eq, PartialEq)]
-pub struct FileDragPaths(SmallVec<[(PathBuf, bool); 2]>);
+pub struct FileDragPaths {
+    entries: SmallVec<[(PathBuf, bool); 2]>,
+    image: Option<DragImage>,
+}
 
 impl FileDragPaths {
     /// Creates a native file-drag payload from paths paired with whether each path is a directory.
     pub fn new(entries: impl IntoIterator<Item = (PathBuf, bool)>) -> Self {
-        Self(entries.into_iter().collect())
+        Self {
+            entries: entries.into_iter().collect(),
+            image: None,
+        }
+    }
+
+    /// Shows `image` under the pointer for the drag as a whole, in place of the icons the
+    /// platform draws for the files. Platforms that can't show one keep the icons.
+    pub fn with_image(mut self, image: DragImage) -> Self {
+        self.image = Some(image);
+        self
     }
 
     /// The dragged paths, each paired with whether it is a directory.
     pub fn entries(&self) -> &[(PathBuf, bool)] {
-        &self.0
+        &self.entries
+    }
+
+    /// The image to show under the pointer, if the drag has one.
+    pub fn image(&self) -> Option<&DragImage> {
+        self.image.as_ref()
+    }
+}
+
+// Mini patch: a picture under the pointer once a file drag leaves the window.
+/// A picture the platform shows under the pointer while a drag is outside the window.
+///
+/// Inside the window the drag view draws the dragged item; once the drag leaves, the platform
+/// draws it, and without an image it shows an icon for each file. Giving it the picture the
+/// drag view shows, at the same place, keeps the drag looking the same as it crosses the edge.
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub struct DragImage {
+    image: Arc<RenderImage>,
+    size: Size<Pixels>,
+    offset: Point<Pixels>,
+}
+
+impl DragImage {
+    /// The first frame of `image`, drawn at `size` and centered on the pointer.
+    pub fn new(image: Arc<RenderImage>, size: Size<Pixels>) -> Self {
+        Self {
+            image,
+            size,
+            offset: point(size.width * -0.5, size.height * -0.5),
+        }
+    }
+
+    /// Places the image's top-left corner at `offset` from the pointer. A drag view that draws
+    /// its picture at an offset from the pointer passes the same offset here, so the picture
+    /// stays put as the drag leaves the window.
+    pub fn offset(mut self, offset: Point<Pixels>) -> Self {
+        self.offset = offset;
+        self
+    }
+
+    /// The image whose first frame is shown.
+    pub fn image(&self) -> &Arc<RenderImage> {
+        &self.image
+    }
+
+    /// The size the image is drawn at.
+    pub fn size(&self) -> Size<Pixels> {
+        self.size
+    }
+
+    /// Where the image's top-left corner is, from the pointer.
+    pub fn offset_from_pointer(&self) -> Point<Pixels> {
+        self.offset
+    }
+
+    /// The image's pixels for a platform drag session: its first frame scaled to `size` at
+    /// `scale_factor`, as BGRA with premultiplied alpha, rows top to bottom. `None` when
+    /// there's nothing to draw: no frame, or an empty size.
+    pub fn premultiplied_bgra(&self, scale_factor: f32) -> Option<(Size<DevicePixels>, Vec<u8>)> {
+        let source = self.image.as_bytes(0)?;
+        let source_size = self.image.size(0);
+        let (source_width, source_height) =
+            (source_size.width.0 as u32, source_size.height.0 as u32);
+        let width = (self.size.width.as_f32() * scale_factor).round();
+        let height = (self.size.height.as_f32() * scale_factor).round();
+        if source_width == 0 || source_height == 0 || !(width >= 1. && height >= 1.) {
+            return None;
+        }
+        let (width, height) = (width as u32, height as u32);
+
+        // Premultiplied before scaling, so transparent pixels don't bleed their color into the
+        // edges of the opaque ones.
+        let mut pixels = source.to_vec();
+        for pixel in pixels.chunks_exact_mut(4) {
+            let alpha = pixel[3] as u16;
+            for channel in &mut pixel[..3] {
+                *channel = ((*channel as u16 * alpha + 127) / 255) as u8;
+            }
+        }
+        let buffer = image::RgbaImage::from_raw(source_width, source_height, pixels)?;
+        let buffer = if (source_width, source_height) == (width, height) {
+            buffer
+        } else {
+            image::imageops::resize(
+                &buffer,
+                width,
+                height,
+                image::imageops::FilterType::Triangle,
+            )
+        };
+        Some((
+            size(DevicePixels(width as i32), DevicePixels(height as i32)),
+            buffer.into_raw(),
+        ))
     }
 }
 
@@ -994,5 +1101,59 @@ mod test {
         cx.simulate_modifiers_change(Modifiers::shift());
         cx.simulate_modifiers_change(Modifiers::none());
         assert!(test_view.read_with(cx, |test_view, _| test_view.saw_action));
+    }
+
+    fn bgra_image(width: u32, height: u32, pixel: [u8; 4]) -> std::sync::Arc<crate::RenderImage> {
+        let buffer = image::RgbaImage::from_fn(width, height, |_, _| image::Rgba(pixel));
+        std::sync::Arc::new(crate::RenderImage::new([image::Frame::new(buffer)]))
+    }
+
+    #[test]
+    fn drag_image_pixels_are_premultiplied_at_the_scale_factor() {
+        // Half-transparent blue (BGRA), 4 x 2 pixels, drawn at 2 x 1 points on a 2x display.
+        let image = bgra_image(4, 2, [200, 100, 50, 128]);
+        let drag = crate::DragImage::new(image, crate::size(crate::px(2.), crate::px(1.)));
+        let (size, pixels) = drag.premultiplied_bgra(2.).unwrap();
+        assert_eq!(
+            size,
+            crate::size(crate::DevicePixels(4), crate::DevicePixels(2))
+        );
+        assert_eq!(pixels.len(), 4 * 2 * 4);
+        assert_eq!(&pixels[..4], &[100, 50, 25, 128]);
+    }
+
+    #[test]
+    fn drag_image_scales_to_its_size() {
+        let image = bgra_image(64, 32, [255, 255, 255, 255]);
+        let drag = crate::DragImage::new(image, crate::size(crate::px(16.), crate::px(8.)));
+        let (size, pixels) = drag.premultiplied_bgra(1.5).unwrap();
+        assert_eq!(
+            size,
+            crate::size(crate::DevicePixels(24), crate::DevicePixels(12))
+        );
+        assert!(pixels.iter().all(|&channel| channel == 255));
+    }
+
+    #[test]
+    fn drag_image_is_centered_unless_offset() {
+        let image = bgra_image(1, 1, [0, 0, 0, 255]);
+        let size = crate::size(crate::px(40.), crate::px(20.));
+        let drag = crate::DragImage::new(image, size);
+        assert_eq!(
+            drag.offset_from_pointer(),
+            crate::point(crate::px(-20.), crate::px(-10.))
+        );
+        let drag = drag.offset(crate::point(crate::px(8.), crate::px(8.)));
+        assert_eq!(
+            drag.offset_from_pointer(),
+            crate::point(crate::px(8.), crate::px(8.))
+        );
+    }
+
+    #[test]
+    fn empty_drag_image_has_no_pixels() {
+        let image = bgra_image(4, 4, [0, 0, 0, 255]);
+        let drag = crate::DragImage::new(image, crate::size(crate::px(0.), crate::px(4.)));
+        assert!(drag.premultiplied_bgra(2.).is_none());
     }
 }
