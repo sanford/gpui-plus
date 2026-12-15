@@ -1,7 +1,7 @@
 //! A panel that scrolls, with a scrollbar when its content overflows: GPUI
-//! scrolls but draws no bar, so nothing shows there's more below. The bar's
-//! thumb shows how far along and how much there is; drag it, or press the
-//! track to jump there.
+//! scrolls but draws no bar, so nothing shows there's more below (or to the
+//! side). The bar's thumb shows how far along and how much there is; drag
+//! it, or press the track to jump there.
 //!
 //! A view keeps a [`ScrollPanel`] per scrolling area and draws through it:
 //! - [`ScrollPanel::render`] for plain content, which the panel puts in a
@@ -13,14 +13,15 @@
 //! Both take `me`, how to find the panel in the view, for the bar's drag.
 //!
 //! Anything else that scrolls is a [`panel`], which keeps its own place and
-//! drag, so it needs nothing in the view. Nothing should scroll without
-//! a bar: an app's clippy.toml can forbid GPUI's `overflow_*_scroll` (see
-//! the README); the two here set the style themselves.
+//! drag, so it needs nothing in the view: up and down, or, made
+//! [`Panel::horizontal`], from side to side with the bar along its bottom.
+//! Nothing should scroll without a bar: an app's clippy.toml can forbid GPUI's
+//! `overflow_*_scroll` (see the README); the two here set the style themselves.
 
 use gpui::{
-    AnyElement, App, Context, Div, ElementId, Interactivity, MouseButton, MouseDownEvent,
-    MouseMoveEvent, Overflow, Pixels, ScrollHandle, Stateful, StyleRefinement,
-    UniformListScrollHandle, Window, div, prelude::*, px,
+    Along as _, AnyElement, App, Axis, Context, Div, ElementId, Interactivity, MouseButton,
+    MouseDownEvent, MouseMoveEvent, Overflow, Pixels, Point, ScrollHandle, Stateful,
+    StyleRefinement, UniformListScrollHandle, Window, div, prelude::*, px,
 };
 
 /// The thumb's color, and its color while held.
@@ -30,16 +31,18 @@ pub struct BarColors {
     pub held: gpui::Hsla,
 }
 
-/// The room content leaves for the bar.
+/// The room content leaves for the bar (beside it, or below it when it
+/// scrolls from side to side).
 pub const BAR_W: f32 = 10.0;
 /// The track, where a press scrolls: wider than the room left for it, so
-/// it's easy to reach; it overlaps the content's edge a little.
+/// it's easy to reach; it overlaps the content's edge a little. (Across
+/// the bar, whichever way it runs.)
 pub const TRACK_W: f32 = 16.0;
 /// The thumb's width at rest, and under the pointer or held: big enough to
 /// grab, as SuperCapture's old Library had it.
 pub const THUMB_W: f32 = 9.0;
 pub const THUMB_WIDE: f32 = 12.0;
-/// The thumb's least height, however much there is: something to grab in
+/// The thumb's least length, however much there is: something to grab in
 /// a list of thousands. In a short panel, at most 40% of it.
 pub const MIN_THUMB: f32 = 80.0;
 
@@ -92,7 +95,7 @@ impl ScrollPanel {
         cx: &mut Context<V>,
         me: fn(&mut V) -> &mut ScrollPanel,
     ) -> gpui::Div {
-        let scrolling = scrolls(div().id(id))
+        let scrolling = scrolls(div().id(id), Axis::Vertical)
             .size_full()
             .pr(px(BAR_W + 6.0))
             .track_scroll(&self.scroll)
@@ -146,7 +149,7 @@ impl ScrollPanel {
     }
 
     fn thumb(&self) -> Option<(f32, f32)> {
-        thumb(&self.scroll)
+        thumb(&self.scroll, Axis::Vertical)
     }
 
     fn bar<V: 'static>(
@@ -177,9 +180,9 @@ impl ScrollPanel {
                     MouseButton::Left,
                     cx.listener(move |v, ev: &MouseDownEvent, _, cx| {
                         let p = me(v);
-                        let grab = press(&p.scroll, ev.position.y);
+                        let grab = press(&p.scroll, ev.position, Axis::Vertical);
                         p.dragging = Some(grab);
-                        scroll_to(&p.scroll, ev.position.y, grab);
+                        scroll_to(&p.scroll, ev.position, grab, Axis::Vertical);
                         cx.stop_propagation();
                         cx.notify();
                     }),
@@ -188,7 +191,7 @@ impl ScrollPanel {
                     let p = me(v);
                     if let Some(grab) = p.dragging {
                         if ev.pressed_button == Some(MouseButton::Left) {
-                            scroll_to(&p.scroll, ev.position.y, grab);
+                            scroll_to(&p.scroll, ev.position, grab, Axis::Vertical);
                         } else {
                             p.dragging = None;
                         }
@@ -203,82 +206,107 @@ impl ScrollPanel {
                         }
                     }),
                 )
-                .child(thumb_div(top, h, wide, if wide { c.held } else { c.thumb }))
+                .child(thumb_div(
+                    top,
+                    h,
+                    wide,
+                    if wide { c.held } else { c.thumb },
+                    Axis::Vertical,
+                ))
                 .into_any_element(),
         )
     }
 }
 
-/// `el`, scrolling up and down: what `overflow_y_scroll` does, which only
-/// this file may (clippy.toml), so nothing scrolls without its bar.
-fn scrolls(mut el: Stateful<Div>) -> Stateful<Div> {
-    el.style().overflow.y = Some(Overflow::Scroll);
+/// `el`, scrolling along `axis`: what `overflow_y_scroll` or
+/// `overflow_x_scroll` does, which only this file may (clippy.toml), so
+/// nothing scrolls without its bar. Scrolling only from side to side, a
+/// mouse's wheel turns it that way too (GPUI's own rule).
+fn scrolls(mut el: Stateful<Div>, axis: Axis) -> Stateful<Div> {
+    match axis {
+        Axis::Vertical => el.style().overflow.y = Some(Overflow::Scroll),
+        Axis::Horizontal => el.style().overflow.x = Some(Overflow::Scroll),
+    }
     el
 }
 
-/// The thumb's top and height in the track, if there's more than fits.
-fn thumb(scroll: &ScrollHandle) -> Option<(f32, f32)> {
-    let view = scroll.bounds().size.height.as_f32();
-    let max = scroll.max_offset().y.as_f32();
+/// How far it can scroll along `axis`, and how far it has, both from 0.
+/// GPUI's offsets go negative as it scrolls; these don't.
+fn scrolled(scroll: &ScrollHandle, axis: Axis) -> (f32, f32) {
+    let max = scroll.max_offset().along(axis).as_f32();
+    (
+        max,
+        (-scroll.offset().along(axis).as_f32()).clamp(0.0, max.max(0.0)),
+    )
+}
+
+/// The thumb's start and length along the track, if there's more than
+/// fits.
+fn thumb(scroll: &ScrollHandle, axis: Axis) -> Option<(f32, f32)> {
+    let view = scroll.bounds().size.along(axis).as_f32();
+    let (max, scrolled) = scrolled(scroll, axis);
     if view <= 0.0 || max <= 0.5 {
         return None;
     }
     let least = MIN_THUMB.min(view * 0.4).max(24.0);
-    let h = (view * view / (view + max)).max(least).min(view);
-    let scrolled = (-scroll.offset().y.as_f32()).clamp(0.0, max);
-    Some((scrolled / max * (view - h), h))
+    let len = (view * view / (view + max)).max(least).min(view);
+    Some((scrolled / max * (view - len), len))
 }
 
-/// A press on the track at `y` (window coordinates): where in the thumb
+/// A press on the track at `at` (window coordinates): where in the thumb
 /// it's held. On the thumb, where it was pressed, so it doesn't jump;
 /// elsewhere its middle, which goes there.
-fn press(scroll: &ScrollHandle, y: Pixels) -> f32 {
-    let Some((top, h)) = thumb(scroll) else {
+fn press(scroll: &ScrollHandle, at: Point<Pixels>, axis: Axis) -> f32 {
+    let Some((start, len)) = thumb(scroll, axis) else {
         return 0.0;
     };
-    let at = (y - scroll.bounds().origin.y).as_f32();
-    if (top..=top + h).contains(&at) {
-        at - top
+    let at = (at.along(axis) - scroll.bounds().origin.along(axis)).as_f32();
+    if (start..=start + len).contains(&at) {
+        at - start
     } else {
-        h / 2.0
+        len / 2.0
     }
 }
 
-/// Scroll so the thumb, held `grab` down from its top, is at `y` (window
-/// coordinates).
-fn scroll_to(scroll: &ScrollHandle, y: Pixels, grab: f32) {
+/// Scroll so the thumb, held `grab` along from its start, is at `at`
+/// (window coordinates).
+fn scroll_to(scroll: &ScrollHandle, at: Point<Pixels>, grab: f32, axis: Axis) {
     let track = scroll.bounds();
-    let Some((_, h)) = thumb(scroll) else { return };
-    let view = track.size.height.as_f32();
-    let max = scroll.max_offset().y.as_f32();
-    let at = ((y - track.origin.y).as_f32() - grab) / (view - h).max(1.0);
-    let mut offset = scroll.offset();
-    offset.y = px(-(at.clamp(0.0, 1.0) * max));
+    let Some((_, len)) = thumb(scroll, axis) else {
+        return;
+    };
+    let view = track.size.along(axis).as_f32();
+    let (max, _) = scrolled(scroll, axis);
+    let along =
+        ((at.along(axis) - track.origin.along(axis)).as_f32() - grab) / (view - len).max(1.0);
+    let offset = scroll
+        .offset()
+        .apply_along(axis, |_| px(-(along.clamp(0.0, 1.0) * max)));
     scroll.set_offset(offset);
 }
 
 /// The thumb, `wide` under the pointer or held, in the middle of the track.
-fn thumb_div(top: f32, h: f32, wide: bool, color: gpui::Hsla) -> Div {
+fn thumb_div(start: f32, len: f32, wide: bool, color: gpui::Hsla, axis: Axis) -> Div {
     let w = if wide { THUMB_WIDE } else { THUMB_W };
-    div()
-        .absolute()
-        .right(px((TRACK_W - w) / 2.0))
-        .top(px(top))
-        .w(px(w))
-        .h(px(h))
-        .rounded_full()
-        .bg(color)
+    let across = px((TRACK_W - w) / 2.0);
+    let thumb = div().absolute().rounded_full().bg(color);
+    match axis {
+        Axis::Vertical => thumb.right(across).top(px(start)).w(px(w)).h(px(len)),
+        Axis::Horizontal => thumb.bottom(across).left(px(start)).h(px(w)).w(px(len)),
+    }
 }
 
 /// A column that scrolls up and down, with the bar over its right edge
-/// when there's more than fits.
+/// when there's more than fits; or, made [`Panel::horizontal`], a row that
+/// scrolls from side to side, the bar along its bottom.
 ///
 /// Style it as its place needs: sized (`size_full`, `flex_1`) it fills
-/// that; with only a `max_h` it's as tall as what it holds up to that,
-/// then scrolls. Its children go in a column inside what scrolls;
-/// [`Panel::content`] styles that column (padding, gaps). Handlers go on it
-/// as on a div. It keeps its place and the bar's drag itself, by `id`;
-/// [`Panel::track`] gives it a handle instead, to scroll it from code.
+/// that; with only a `max_h` (a `max_w`, across) it's as big as what it
+/// holds up to that, then scrolls. Its children go in a column (a row)
+/// inside what scrolls; [`Panel::content`] styles that (padding, gaps).
+/// Handlers go on it as on a div. It keeps its place and the bar's drag
+/// itself, by `id`; [`Panel::track`] gives it a handle instead, to scroll
+/// it from code.
 pub fn panel(id: impl Into<ElementId>, c: impl Into<BarColors>) -> Panel {
     let id = id.into();
     Panel {
@@ -287,6 +315,7 @@ pub fn panel(id: impl Into<ElementId>, c: impl Into<BarColors>) -> Panel {
         content: div(),
         handle: None,
         colors: c.into(),
+        axis: Axis::Vertical,
         children: Vec::new(),
     }
 }
@@ -298,10 +327,18 @@ pub struct Panel {
     content: Div,
     handle: Option<ScrollHandle>,
     colors: BarColors,
+    axis: Axis,
     children: Vec<AnyElement>,
 }
 
 impl Panel {
+    /// Scrolling from side to side, its children in a row, the bar along
+    /// its bottom.
+    pub fn horizontal(mut self) -> Self {
+        self.axis = Axis::Horizontal;
+        self
+    }
+
     /// Scrolled by `handle`, which code can read and move.
     pub fn track(mut self, handle: &ScrollHandle) -> Self {
         self.handle = Some(handle.clone());
@@ -359,22 +396,22 @@ impl RenderOnce for Panel {
         };
         // Known once laid out: draw again then, so the bar shows from the
         // start, and once more if whether it's needed has changed.
-        if scroll.bounds().size.height <= px(0.0) {
+        let axis = self.axis;
+        if scroll.bounds().size.along(axis) <= px(0.0) {
             window.request_animation_frame();
         }
-        let shown = thumb(&scroll);
+        let shown = thumb(&scroll, axis);
         let view = window.current_view();
         let c = self.colors;
-        let bar = shown.map(|(top, h)| {
+        let bar = shown.map(|(start, len)| {
             let (kept, hover, scroll) = (kept.clone(), kept.clone(), scroll.clone());
             let (moved, moving, released) = (kept.clone(), scroll.clone(), kept.clone());
-            div()
-                .id("scrollbar")
-                .absolute()
-                .top_0()
-                .bottom_0()
-                .right_0()
-                .w(px(TRACK_W))
+            let track = div().id("scrollbar").absolute();
+            let track = match axis {
+                Axis::Vertical => track.top_0().bottom_0().right_0().w(px(TRACK_W)),
+                Axis::Horizontal => track.left_0().right_0().bottom_0().h(px(TRACK_W)),
+            };
+            track
                 .cursor_default()
                 .on_hover(move |hovered: &bool, _, cx| {
                     hover.update(cx, |k, cx| {
@@ -386,18 +423,18 @@ impl RenderOnce for Panel {
                 // wherever the pointer goes, out of the window too.
                 .capture_mouse(MouseButton::Left)
                 .on_mouse_down(MouseButton::Left, move |ev: &MouseDownEvent, _, cx| {
-                    let grab = press(&scroll, ev.position.y);
+                    let grab = press(&scroll, ev.position, axis);
                     kept.update(cx, |k, cx| {
                         k.dragging = Some(grab);
                         cx.notify();
                     });
-                    scroll_to(&scroll, ev.position.y, grab);
+                    scroll_to(&scroll, ev.position, grab, axis);
                     cx.stop_propagation();
                 })
                 .on_mouse_move(move |ev: &MouseMoveEvent, _, cx| {
                     if let Some(grab) = moved.read(cx).dragging {
                         if ev.pressed_button == Some(MouseButton::Left) {
-                            scroll_to(&moving, ev.position.y, grab);
+                            scroll_to(&moving, ev.position, grab, axis);
                         } else {
                             moved.update(cx, |k, _| k.dragging = None);
                         }
@@ -412,37 +449,58 @@ impl RenderOnce for Panel {
                         });
                     }
                 })
-                .child(thumb_div(top, h, wide, if wide { c.held } else { c.thumb }))
+                .child(thumb_div(
+                    start,
+                    len,
+                    wide,
+                    if wide { c.held } else { c.thumb },
+                    axis,
+                ))
         });
         let watched = scroll.clone();
-        // A column whose one item may shrink below what it holds
-        // (`min_h_0`), so a `max_h` on the panel limits it and it scrolls.
-        self.outer
-            .relative()
-            .flex()
-            .flex_col()
-            .min_h(px(0.0))
+        // Room for the bar, when it's there.
+        let room = px(BAR_W + 4.0);
+        let content = match axis {
+            Axis::Vertical => self
+                .content
+                .flex()
+                .flex_col()
+                .when(shown.is_some(), |d| d.pr(room)),
+            // As wide as what it holds, which is what overflows.
+            Axis::Horizontal => self
+                .content
+                .flex()
+                .flex_row()
+                .flex_none()
+                .when(shown.is_some(), |d| d.pb(room)),
+        };
+        // One item, which may shrink below what it holds (`min_h_0`, or
+        // `min_w_0` across), so a `max_h` on the panel limits it and it
+        // scrolls.
+        let outer = self.outer.relative().flex();
+        let outer = match axis {
+            Axis::Vertical => outer.flex_col().min_h(px(0.0)),
+            Axis::Horizontal => outer.flex_row().min_w(px(0.0)),
+        };
+        let scrolling = scrolls(div().id("scrolls"), axis).flex_auto();
+        let scrolling = match axis {
+            Axis::Vertical => scrolling.min_h(px(0.0)),
+            // A row, so what it holds is as wide as it is, not as the panel.
+            Axis::Horizontal => scrolling.min_w(px(0.0)).flex().flex_row(),
+        };
+        outer
             .child(
-                scrolls(div().id("scrolls"))
-                    .flex_auto()
-                    .min_h(px(0.0))
+                scrolling
                     .track_scroll(&scroll)
                     .on_scroll(move |_, _, cx| cx.notify(view))
-                    // Room for the bar, when it's there.
-                    .child(
-                        self.content
-                            .flex()
-                            .flex_col()
-                            .when(shown.is_some(), |d| d.pr(px(BAR_W + 4.0)))
-                            .children(self.children),
-                    ),
+                    .child(content.children(self.children)),
             )
             .children(bar)
             .child(
                 gpui::canvas(
                     move |_, _, cx| {
-                        let now = watched.bounds().size.height > px(0.0)
-                            && watched.max_offset().y.as_f32() > 0.5;
+                        let now = watched.bounds().size.along(axis) > px(0.0)
+                            && watched.max_offset().along(axis).as_f32() > 0.5;
                         if now != shown.is_some() {
                             cx.defer(move |cx| cx.notify(view));
                         }

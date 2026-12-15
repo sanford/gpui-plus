@@ -12,3 +12,6 @@ gpui = { package = "gpui-pre", version = "=0.3.16" }
 
 # Its own lints, not the workspace of the app using it.
 [lints]
+
+[dev-dependencies]
+gpui = { package = "gpui-pre", version = "=0.3.16", features = ["test-support"] }

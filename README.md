@@ -4,7 +4,8 @@ What [GPUI](https://www.gpui.rs) apps keep writing for themselves, written
 once, for SuperCapture and Alto:
 
 - **`crates/gpui-plus`**: components, on GPUI alone. `scroll::panel` is a
-  column that scrolls with a scrollbar (GPUI scrolls but draws none), and
+  column that scrolls with a scrollbar (GPUI scrolls but draws none), or a
+  row that scrolls sideways (`.horizontal()`), and
   `scroll::ScrollPanel` puts the same bar on a `uniform_list`. MPL-2.0.
 - **`patches/`**: GPUI's crates, as gpui-pre 0.3.16 (zed@344bcda) publishes
   them, with the fixes our apps need. Each change is marked in the code
