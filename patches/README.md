@@ -36,7 +36,7 @@ Offered upstream, not merged yet:
   features to `objc2-app-kit` in GPUI's workspace, which the copy of
   `gpui_platform_macos` has in its own `Cargo.toml`.
 
-Ours alone (marked `Mini patch` in the code):
+Ours alone (marked `Mini patch` or `Alto patch` in the code):
 
 - **Custom cursors**: `CursorStyle::Custom`, made from pixels by
   `CustomCursor::register`. macOS makes an NSCursor, Windows an HCURSOR at
@@ -44,6 +44,10 @@ Ours alone (marked `Mini patch` in the code):
   the cursor surface; each falls back to a system cursor, as the web does.
   `gpui`, `gpui_platform_macos`, `gpui_platform_windows`,
   `gpui_platform_linux`, `gpui_platform_web`.
+- **The Windows text system without a window** (marked `Alto patch`):
+  `DirectWriteTextSystem::without_gpu`, exported, for Alto's test of a
+  variable font (a headless platform's text system knows no fonts).
+  `gpui_platform_windows`.
 - **A picture dragged out of a browser drops as a file on macOS**: Chrome,
   Brave and Safari drag a picture's bytes and a promise of a file; the drop
   writes it under the temporary folder, named for its address.

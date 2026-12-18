@@ -77,7 +77,8 @@ struct FontInfo {
     font_collection: IDWriteFontCollection1,
 }
 
-pub(crate) struct DirectWriteTextSystem {
+// Alto patch: public, for `without_gpu`.
+pub struct DirectWriteTextSystem {
     components: DirectWriteComponents,
     state: RwLock<DirectWriteState>,
 }
@@ -116,6 +117,12 @@ struct DirectWriteState {
 }
 
 impl DirectWriteTextSystem {
+    /// Alto patch: the text system alone, for a test (a headless platform's
+    /// is a stand-in that knows no fonts).
+    pub fn without_gpu() -> Result<Self> {
+        Self::new()
+    }
+
     pub(crate) fn new() -> Result<Self> {
         let factory: IDWriteFactory5 = unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)? };
         // The `IDWriteInMemoryFontFileLoader` here is supported starting from

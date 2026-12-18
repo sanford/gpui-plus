@@ -34,5 +34,7 @@ pub(crate) use window::*;
 pub(crate) use wrapper::*;
 
 pub use platform::WindowsPlatform;
+// Alto patch: for a test of fonts (`DirectWriteTextSystem::without_gpu`).
+pub use direct_write::DirectWriteTextSystem;
 
 pub(crate) use windows::Win32::Foundation::HWND;
