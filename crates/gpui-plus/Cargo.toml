@@ -8,10 +8,10 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
-gpui = { package = "gpui-pre", version = "=0.3.16" }
+gpui = "=0.3.0"
 
 # Its own lints, not the workspace of the app using it.
 [lints]
 
 [dev-dependencies]
-gpui = { package = "gpui-pre", version = "=0.3.16", features = ["test-support"] }
+gpui = { version = "=0.3.0", features = ["test-support"] }

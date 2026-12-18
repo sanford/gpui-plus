@@ -1,61 +1,92 @@
 # GPUI, patched
 
-Copies of gpui-pre 0.3.16 (zed@344bcda) crates from crates.io, the
-snapshot gpui-kit 0.13 pins, with these changes. Each is marked in the
-code; `grep -rn "Mini patch\|Alto patch"` finds them. Bump them together,
-with gpui-kit, and drop a change once upstream has it.
+Copies of GPUI 0.3.0's crates from crates.io (zed-industries/gpui, tag
+`v0.3.0`, the version gpui-kit 1.0 pins), with the changes below. They're
+made from one branch, `gpui-plus-0.3.0` in sanford/gpui: v0.3.0 with each
+change as a commit of its own. Change the branch, then make the copies
+again from it (below); don't edit a copy by hand. Drop a change once a
+GPUI release has it.
 
-- **Custom cursors** (Mini patch): `CursorStyle::Custom`, made from pixels
-  by `CustomCursor::register`. macOS makes an NSCursor, Windows an HCURSOR,
-  X11 a RENDER cursor, Wayland a shared-memory buffer on the cursor
-  surface; each falls back to a system cursor. `gpui-pre`, `-macos`,
-  `-windows`, `-linux`.
-- **Dragging files out** to other apps on Windows (zed#66635) and X11, and
-  Windows drag positions at the window's DPI (Mini patch). `-windows`,
-  `-linux`.
-- **Fallback fonts on Windows** (Alto patch): looked up in the fonts an app
-  adds too, not only the system's, so bundled icon fonts draw; and the
-  text system can be made without a GPU, for tests. `-windows`.
-- **Variable fonts** (Alto patch): a font added from bytes gives each named
-  instance (Regular, Bold…), so bold draws bold. `-apple` (Core Text) and
-  `-wgpu` (cosmic-text, used on Linux).
-- **Asking for attention on Wayland** (Alto patch): xdg-activation, which
-  upstream leaves empty. `-linux`.
-- **Steady while a window is resized on macOS** (Mini patch): the content
-  shook as the edge was dragged. The view pins a frame to the top left
-  rather than stretching it to the new size (`layerContentsPlacement`), and
-  a frame drawn during the resize first lets the frames already sent
-  finish, so none at an older size lands after it. Both as Avalonia does.
-  `-macos`, `-apple`.
+Merged upstream after 0.3.0, so here until the next release:
 
-- **A picture under the pointer when a file drag leaves the window** (Mini
-  patch): `FileDragPaths::with_image(DragImage)`, shown by macOS (the first
-  dragging item's contents), Windows (the shell's drag image helper) and
-  Wayland (the drag's icon surface) in place of the files' icons. Offered
-  upstream from sanford/gpui's `external-drag-image`. `gpui-pre`,
-  `-macos`, `-windows`, `-linux`.
+- **A file dropped after a key press is taken** (zed-industries/gpui#323,
+  by alex-vas). `gpui`.
+- **Variable fonts** (#313): a font added from bytes gives each named
+  instance (Regular, Bold…), so bold draws bold. `gpui_platform_apple`,
+  `gpui_platform_windows`, `gpui_renderer_wgpu`.
+- **Fallback fonts on Windows** (#312): looked up in the fonts an app adds
+  too, so bundled icon fonts draw. `gpui_platform_windows`.
+- **Dragging files out on Windows** (#316). `gpui`,
+  `gpui_platform_windows`.
+- **Asking for attention on Wayland** (#307). `gpui_platform_linux`.
+- **Steady while a window is resized on macOS** (#305).
+  `gpui_platform_macos`, `gpui_platform_apple`.
 
-gpui-pre's examples are left out of `gpui-pre`.
+Offered upstream, not merged yet:
 
-## Moving to a new snapshot
+- **Dragging files out on X11** (#306). `gpui_platform_linux`. Its tests
+  here follow #316, which made `FileDragPaths::new` resolve relative
+  paths: #306 needs the same once it's rebased.
+- **An element can capture the mouse, and the capture lasts** (#487):
+  `.capture_mouse(button)`; the capture survives redraws. `gpui`.
+- **A picture under the pointer when a file drag leaves the window**
+  (#510): `FileDragPaths::with_image(DragImage)`, on macOS, Windows and
+  Wayland. `gpui`, `gpui_platform_macos`, `gpui_platform_windows`,
+  `gpui_platform_linux`. It adds the `NSBitmapImageRep` and `NSImageRep`
+  features to `objc2-app-kit` in GPUI's workspace, which the copy of
+  `gpui_platform_macos` has in its own `Cargo.toml`.
 
-Both apps move together: SuperCapture's gpui-kit pins the snapshot, so
+Ours alone (marked `Mini patch` in the code):
+
+- **Custom cursors**: `CursorStyle::Custom`, made from pixels by
+  `CustomCursor::register`. macOS makes an NSCursor, Windows an HCURSOR at
+  each window's DPI, X11 a RENDER cursor, Wayland a shared-memory buffer on
+  the cursor surface; each falls back to a system cursor, as the web does.
+  `gpui`, `gpui_platform_macos`, `gpui_platform_windows`,
+  `gpui_platform_linux`, `gpui_platform_web`.
+- **A picture dragged out of a browser drops as a file on macOS**: Chrome,
+  Brave and Safari drag a picture's bytes and a promise of a file; the drop
+  writes it under the temporary folder, named for its address.
+  `gpui_platform_macos`.
+
+`gpui`'s examples are left out of the copy (5 MB that's never built).
+
+## Making the copies
+
+The branch changes only `src/` and `test_fonts/` in each crate (and the
+workspace's `objc2-app-kit` features), so a copy is the crate from
+crates.io with those two folders from the branch. From a checkout of
+sanford/gpui at `gpui-plus-0.3.0`, in `$GPUI`, run in this folder:
+
+```sh
+R=$(ls -d ~/.cargo/registry/src/index.crates.io-*/ | head -1)
+for c in gpui gpui_platform_apple gpui_platform_linux gpui_platform_macos \
+         gpui_platform_web gpui_platform_windows gpui_renderer_wgpu; do
+  rm -rf "./${c:?}" && cp -R "$R$c-0.3.0" "$c"
+  rm -f "$c/.cargo_vcs_info.json" "$c/.cargo-ok"
+  for d in src test_fonts; do
+    [ -d "$GPUI/crates/$c/$d" ] && rm -rf "./${c:?}/${d:?}" && cp -R "$GPUI/crates/$c/$d" "$c/"
+  done
+done
+rm -rf gpui/examples
+```
+
+(`cargo fetch` in an app on gpui 0.3.0 puts the crates in the registry.)
+Then take the `[[example]]` tables out of `gpui/Cargo.toml`, and add the
+two features above to `gpui_platform_macos/Cargo.toml`.
+
+## Moving to a new GPUI release
+
+Both apps move together: SuperCapture's gpui-kit pins the release, so
 start from the one a new gpui-kit pins.
 
-1. **Save the patches** as one diff per crate, against the version they
-   were made on:
-
-   ```sh
-   R=$(ls -d ~/.cargo/registry/src/index.crates.io-*/ | head -1)
-   for c in gpui-pre gpui-pre-macos gpui-pre-apple gpui-pre-windows gpui-pre-linux gpui-pre-wgpu; do
-     (cd "$R$c-0.3.16" && diff -ru src "$OLDPWD/patches/$c/src") > "$c.diff"
-   done
-   ```
-2. **Fetch the new versions** (`cargo update -p gpui-pre` in an app, then
-   `cargo fetch`) and copy each crate into `patches/`, replacing the old.
-3. **Apply each diff** (`patch -p0`), fixing what no longer fits.
-4. **Drop gpui-pre's `examples/`** and its `[[example]]` tables from its
-   `Cargo.toml` (5 MB that's never built).
-5. **Build and test both apps on all three platforms.** On remote hosts,
+1. **Rebase the branch** onto the new tag, as `gpui-plus-NEW`:
+   `git rebase --onto vNEW v0.3.0` from a copy of `gpui-plus-0.3.0`.
+   Drop the commits the release has; fix what no longer fits, each in a
+   commit of its own.
+2. **Check it in the GPUI checkout**: clippy with `-D warnings` and
+   nextest for `gpui` and the platform crates, on macOS, Linux and
+   Windows.
+3. **Make the copies again** from it, as above, for the new version.
+4. **Build and test both apps on all three platforms.** On remote hosts,
    delete the old copies before copying, so no old file lingers.
-

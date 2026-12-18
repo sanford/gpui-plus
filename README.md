@@ -7,9 +7,9 @@ once, for SuperCapture and Alto:
   column that scrolls with a scrollbar (GPUI scrolls but draws none), or a
   row that scrolls sideways (`.horizontal()`), and
   `scroll::ScrollPanel` puts the same bar on a `uniform_list`. MPL-2.0.
-- **`patches/`**: GPUI's crates, as gpui-pre 0.3.16 (zed@344bcda) publishes
-  them, with the fixes our apps need. Each change is marked in the code
-  (`Mini patch`, `Alto patch`, after the app it came from); see
+- **`patches/`**: GPUI's crates as zed-industries/gpui publishes them at
+  0.3.0 (the version gpui-kit 1.0 pins), with the fixes our apps need:
+  each built on a branch of GPUI from that tag, and listed in
   [patches/README.md](patches/README.md). Apache-2.0, as GPUI is.
 
 An app uses both:
@@ -19,12 +19,13 @@ An app uses both:
 gpui-plus = { git = "https://github.com/sanford/gpui-plus" }
 
 [patch.crates-io]
-gpui-pre = { git = "https://github.com/sanford/gpui-plus" }
-gpui-pre-macos = { git = "https://github.com/sanford/gpui-plus" }
-gpui-pre-apple = { git = "https://github.com/sanford/gpui-plus" }
-gpui-pre-windows = { git = "https://github.com/sanford/gpui-plus" }
-gpui-pre-linux = { git = "https://github.com/sanford/gpui-plus" }
-gpui-pre-wgpu = { git = "https://github.com/sanford/gpui-plus" }
+gpui = { git = "https://github.com/sanford/gpui-plus" }
+gpui_platform_macos = { git = "https://github.com/sanford/gpui-plus" }
+gpui_platform_apple = { git = "https://github.com/sanford/gpui-plus" }
+gpui_platform_windows = { git = "https://github.com/sanford/gpui-plus" }
+gpui_platform_linux = { git = "https://github.com/sanford/gpui-plus" }
+gpui_platform_web = { git = "https://github.com/sanford/gpui-plus" }
+gpui_renderer_wgpu = { git = "https://github.com/sanford/gpui-plus" }
 ```
 
 and keeps anything from scrolling without a bar, in its `clippy.toml`:
