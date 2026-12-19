@@ -823,7 +823,9 @@ impl Platform for MacPlatform {
             )));
         }
 
-        let Some(bundle_id) = NSBundle::mainBundle().bundleIdentifier() else {
+        // `mainBundle` can be nil: asked so it can't panic.
+        let bundle: Option<Retained<NSBundle>> = unsafe { msg_send![NSBundle::class(), mainBundle] };
+        let Some(bundle_id) = bundle.and_then(|b| b.bundleIdentifier()) else {
             return Task::ready(Err(anyhow!("Can only register URL scheme in bundled apps")));
         };
 

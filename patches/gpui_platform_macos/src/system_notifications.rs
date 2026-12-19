@@ -103,7 +103,10 @@ impl SystemNotificationState {
 
         // UserNotifications aborts outside an app bundle. Checking the bundle
         // does not contact the notification service.
-        if NSBundle::mainBundle().bundleIdentifier().is_none() {
+        // `mainBundle` can be nil (seen launched by a browser's native
+        // messaging host): asked so it can't panic.
+        let bundle: Option<Retained<NSBundle>> = unsafe { msg_send![NSBundle::class(), mainBundle] };
+        if bundle.and_then(|b| b.bundleIdentifier()).is_none() {
             log::info!("system notifications disabled: not running from an app bundle");
             return;
         }
